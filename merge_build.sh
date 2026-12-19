@@ -256,6 +256,25 @@ DELETE_ORGINAL_APK() {
     rm -rf "${APK_TO_DELETE}"
 }
 
+# 获取当前最大的 smali_classes 编号（把 smali 视为 1）
+GET_MAX_SMALI_CLASS_NUM() {
+    local BASE_DIR="$1"
+    local MAX_NUM=1
+    local d
+    local num
+
+    for d in "${BASE_DIR}"/smali_classes[0-9]*; do
+        if [ -d "$d" ]; then
+            num="${d##*smali_classes}"
+            if [[ "$num" =~ ^[0-9]+$ ]] && [ "$num" -gt "$MAX_NUM" ]; then
+                MAX_NUM=$num
+            fi
+        fi
+    done
+
+    echo "$MAX_NUM"
+}
+
 # 合入MOD
 PATCH_APK() {
     echo "正在合入MOD补丁..."
@@ -266,10 +285,17 @@ PATCH_APK() {
     fi
     echo "复制资源文件完成"
 
-    local MAX_CLASS_NUM=$(find "${DOWNLOAD_DIR}/DECODE_Output/" -maxdepth 1 -type d -name "smali_classes*" 2>/dev/null | sed 's/.*smali_classes//' | sort -n | tail -1)
-    MAX_CLASS_NUM=${MAX_CLASS_NUM:-3}
+    # 可靠地找到当前最大的 smali_classes 编号，然后创建一个全新的下一个目录
+    local MAX_CLASS_NUM=$(GET_MAX_SMALI_CLASS_NUM "${DOWNLOAD_DIR}/DECODE_Output")
     local NEW_CLASS_NUM=$((MAX_CLASS_NUM + 1))
     local NEW_SMALI_DIR="smali_classes${NEW_CLASS_NUM}"
+
+    echo "当前最大 smali_classes 编号: ${MAX_CLASS_NUM}，将 MOD 补丁放入 ${NEW_SMALI_DIR}"
+
+    if [ -e "${DOWNLOAD_DIR}/DECODE_Output/${NEW_SMALI_DIR}" ]; then
+        echo "错误: 目标目录已存在: ${NEW_SMALI_DIR}"
+        exit 1
+    fi
     
     # 移除maxdepth限制，确保能找到所有smali_classes目录
     local SRC_DIR=$(find "${DOWNLOAD_DIR}/JMBQ" -type d -name "smali_classes*" 2>/dev/null | head -1)
@@ -353,14 +379,15 @@ INJECT_MT_PROVIDER() {
         echo "未找到 MTDataFilesProvider/bin 目录，请检查路径"
         return 1
     fi
-    
-    if [ -d "${TARGET_DIR}/smali_classes2" ]; then
-        cp -r "MTDataFilesProvider/bin" "${TARGET_DIR}/smali_classes2/"
-        echo "Smali 文件成功拷贝至 smali_classes2 (规避 64K 限制)"
-    else 
-        cp -r "MTDataFilesProvider/bin" "${TARGET_DIR}/smali_classes3/"
-        echo "Smali 文件成功拷贝至 smali_classes3 (规避 64K 限制)"
-    fi
+
+    # 同样使用新的 smali_classes 目录，避免挤爆已有 dex
+    local MAX_CLASS_NUM=$(GET_MAX_SMALI_CLASS_NUM "${TARGET_DIR}")
+    local NEW_CLASS_NUM=$((MAX_CLASS_NUM + 1))
+    local MT_SMALI_DIR="${TARGET_DIR}/smali_classes${NEW_CLASS_NUM}"
+
+    mkdir -p "${MT_SMALI_DIR}"
+    cp -r "MTDataFilesProvider/bin" "${MT_SMALI_DIR}/"
+    echo "Smali 文件成功拷贝至 smali_classes${NEW_CLASS_NUM} (规避 64K 限制)"
     
     # 3. 修改 AndroidManifest.xml
     if grep -q "MTDataFilesProvider" "${MANIFEST_FILE}"; then
