@@ -20,33 +20,27 @@ jobs:
       contents: write
 
     steps:
-      # 步骤1：检出仓库代码（升级到 v5，消除 Node.js 20 警告）
       - name: Checkout code
         uses: actions/checkout@v5
-      
-      # 步骤2：设置 Java JDK（改为 temurin，消除 adopt 弃用警告；升级到 v5）
+
       - name: Setup Java JDK
         uses: actions/setup-java@v5
         with:
           java-version: "18"
           distribution: "temurin"
 
-      # 步骤3：设置 Android SDK
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
 
-      # 步骤4：安装 build-tools
       - name: Install build-tools
         run: |
           yes | sdkmanager --install "build-tools;35.0.0"
 
-      # 步骤5：预先下载 Apktool（绕过脚本内部的 API 查询逻辑）
       - name: Pre-download Apktool
         run: |
           curl -sL -o apktool.jar "https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar"
           chmod +x apktool.jar
-      
-      # 步骤6：执行构建流程
+
       - name: Build APK
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -54,13 +48,11 @@ jobs:
           chmod +x merge_build.sh
           ./merge_build.sh "${{ github.event.inputs.server_name }}" "${{ github.event.inputs.download_url }}"
 
-      # 步骤7: 动态拼接 Release 简介
       - name: Generate Release Notes
         run: |
           cp RELEASE_NOTES.md current_release.md
           echo "" >> current_release.md
-      
-      # 步骤8：创建 Release 并上传所有分卷文件
+
       - name: Release and Upload Assets
         uses: ncipollo/release-action@v1
         with:
