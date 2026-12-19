@@ -102,7 +102,7 @@ DOWNLOAD_APKTOOL() {
     fi
 }
 
-# 从本仓库 AL_Mod_Maker 目录反编译 MOD APK 并提取补丁文件
+# 从本仓库 AL_Mod_Maker 目录反编译 MOD APK 并保留其多 DEX 结构
 DOWNLOAD_MOD_MENU() {
     local MOD_APK_DIR="${DOWNLOAD_DIR}/AL_Mod_Maker"
     echo "正在查找 MOD APK 文件..."
@@ -127,14 +127,11 @@ DOWNLOAD_MOD_MENU() {
     fi
     echo "MOD APK 反编译完成"
 
-    local SMALI_MERGED="${DOWNLOAD_DIR}/JMBQ/smali_classes"
-    mkdir -p "${SMALI_MERGED}"
-    for dir in "${DOWNLOAD_DIR}/JMBQ"/smali "${DOWNLOAD_DIR}/JMBQ"/smali_classes[0-9]*; do
-        if [ -d "$dir" ]; then
-            cp -rn "$dir/." "${SMALI_MERGED}/"
-            rm -rf "$dir"
-        fi
-    done
+    # 重要修改：不再合并 smali 目录！保留 MOD APK 原本的多 DEX 结构
+    # MOD 里可能有 smali、smali_classes2、smali_classes3... 多个目录
+    # 这些目录会在 PATCH_APK 里被分别注入到原 APK 的新 DEX 位置
+    echo "MOD smali 目录列表:"
+    ls -d "${DOWNLOAD_DIR}/JMBQ"/smali* 2>/dev/null || echo "（无 smali 目录）"
 
     echo "JMBQ目录内容:"
     ls -la "${DOWNLOAD_DIR}/JMBQ" 2>/dev/null || echo "无法列出目录内容"
@@ -242,16 +239,6 @@ GET_MAX_SMALI_CLASS_NUM() {
 PATCH_APK() {
     echo "正在合入MOD补丁..."
 
-    # --- 绕过已满载的 smali_classes4，避免 64K 上限 ---
-    # 原版 APK 的 smali_classes4 已接近 65535 方法上限，任何添加都会导致构建失败。
-    # 策略：在反编译输出中移走 smali_classes4，让 Apktool 跳过它。
-    # 原始 classes4.dex 会在 BUILD_APK 之后从原始 APK 中提取并重新注入。
-    if [ -d "${DOWNLOAD_DIR}/DECODE_Output/smali_classes4" ]; then
-        echo "检测到 smali_classes4，将其移走以跳过重新编译 (规避 64K 限制)"
-        mv "${DOWNLOAD_DIR}/DECODE_Output/smali_classes4" "${DOWNLOAD_DIR}/smali_classes4_original_backup"
-    fi
-    # --- 绕过结束 ---
-
     cp -r "${DOWNLOAD_DIR}/JMBQ/assets/." "${DOWNLOAD_DIR}/DECODE_Output/assets/"
     if [ $? -ne 0 ]; then
         echo "错误: 复制资源文件失败！"
@@ -259,33 +246,40 @@ PATCH_APK() {
     fi
     echo "复制资源文件完成"
 
-    # 可靠地找到当前最大的 smali_classes 编号，然后创建一个全新的下一个目录
-    local MAX_CLASS_NUM=$(GET_MAX_SMALI_CLASS_NUM "${DOWNLOAD_DIR}/DECODE_Output")
-    local NEW_CLASS_NUM=$((MAX_CLASS_NUM + 1))
-    local NEW_SMALI_DIR="smali_classes${NEW_CLASS_NUM}"
-
-    echo "当前最大 smali_classes 编号: ${MAX_CLASS_NUM}，将 MOD 补丁放入 ${NEW_SMALI_DIR}"
-
-    if [ -e "${DOWNLOAD_DIR}/DECODE_Output/${NEW_SMALI_DIR}" ]; then
-        echo "错误: 目标目录已存在: ${NEW_SMALI_DIR}"
-        exit 1
+    # 收集 MOD 里所有 smali 目录：smali、smali_classes2、smali_classes3、...
+    local -a SRC_DIRS=()
+    if [ -d "${DOWNLOAD_DIR}/JMBQ/smali" ]; then
+        SRC_DIRS+=("${DOWNLOAD_DIR}/JMBQ/smali")
     fi
-    
-    local SRC_DIR=$(find "${DOWNLOAD_DIR}/JMBQ" -type d -name "smali_classes*" 2>/dev/null | head -1)
+    for d in "${DOWNLOAD_DIR}/JMBQ"/smali_classes[0-9]*; do
+        if [ -d "$d" ]; then
+            SRC_DIRS+=("$d")
+        fi
+    done
 
-    if [ -z "${SRC_DIR}" ]; then
-        echo "错误: MOD 补丁目录中未找到 smali_classes 目录！"
+    if [ ${#SRC_DIRS[@]} -eq 0 ]; then
+        echo "错误: MOD 补丁目录中未找到任何 smali 目录！"
         ls -la "${DOWNLOAD_DIR}/JMBQ" 2>/dev/null || echo "无法列出目录内容"
         exit 1
     fi
-    
-    echo "找到MOD补丁目录: ${SRC_DIR}"
-    cp -r "${SRC_DIR}" "${DOWNLOAD_DIR}/DECODE_Output/${NEW_SMALI_DIR}" || {
-        echo "错误: 复制 smali 文件失败！"
-        exit 1
-    }
-    echo "smali文件复制完成"
+    echo "找到 ${#SRC_DIRS[@]} 个 MOD smali 目录，将分别注入到新的 DEX 位置"
 
+    # 获取原 APK 当前最大 smali_classes 编号
+    local MAX_NUM=$(GET_MAX_SMALI_CLASS_NUM "${DOWNLOAD_DIR}/DECODE_Output")
+    echo "原 APK 当前最大 smali_classes 编号: ${MAX_NUM}"
+
+    # 逐个把 MOD 的每个 smali 目录对应到新的 smali_classes 位置
+    for i in "${!SRC_DIRS[@]}"; do
+        local src="${SRC_DIRS[$i]}"
+        local new_num=$((MAX_NUM + 1 + i))
+        local dest="${DOWNLOAD_DIR}/DECODE_Output/smali_classes${new_num}"
+        mkdir -p "$dest"
+        cp -r "${src}/." "${dest}/"
+        echo "  ${src} -> smali_classes${new_num}"
+    done
+    echo "MOD 补丁 smali 注入完成（保留 MOD 原本的多 DEX 结构）"
+
+    # 修改 UnityPlayerActivity.smali（在原 APK 的 smali_classes3 里）
     local SMALI_FILE=$(find "${DOWNLOAD_DIR}/DECODE_Output" -type f -name "UnityPlayerActivity.smali")
     if [ -z "${SMALI_FILE}" ]; then
         echo "错误: UnityPlayerActivity.smali 文件未找到！"
@@ -390,49 +384,6 @@ BUILD_APK() {
         exit 1
     fi
     echo "APK 构建成功"
-}
-
-# 将原始 classes4.dex 重新注入到新构建的 APK 中
-INJECT_ORIGINAL_DEX4() {
-    if [ ! -d "${DOWNLOAD_DIR}/smali_classes4_original_backup" ]; then
-        echo "未检测到 smali_classes4 备份，跳过原始 dex 注入。"
-        return 0
-    fi
-
-    local ORIGINAL_APK
-    if [ "${BUILD_TYPE}" = "XAPK" ]; then
-        ORIGINAL_APK="${DOWNLOAD_DIR}/${GAME_BUNDLE_ID}.apk"
-    else
-        ORIGINAL_APK="${DOWNLOAD_DIR}/${GAME_SERVER}.apk"
-    fi
-
-    # 注意：此时原始 APK 已被 DELETE_ORGINAL_APK 删除，我们需要从别处获取 classes4.dex。
-    # 一个可行的办法是从 JMBQ 或备份目录中提前提取。但更简单可靠的方式是：
-    # 在 DELETE_ORGINAL_APK 之前，先把原始 APK 中的 classes4.dex 提取出来保存到临时目录。
-    # 这里我们假设在 DECODE_APK 之后、DELETE 之前已经提取好了。
-    local ORIGINAL_DEX4="${DOWNLOAD_DIR}/classes4.dex.orig"
-    if [ ! -f "${ORIGINAL_DEX4}" ]; then
-        echo "错误: 未找到原始的 classes4.dex 备份，无法注入。"
-        return 1
-    fi
-
-    # 将 classes4.dex 添加到新构建的 APK 中
-    echo "正在将原始 classes4.dex 注入到 APK 中..."
-    # 先删除可能存在的由 Apktool 生成的 classes4.dex (如果 NEW_SMALI_DIR 恰好是 smali_classes4 的话)
-    # 但由于我们已经移走了 smali_classes4，Apktool 不会生成 classes4.dex。
-    # 直接使用 zip 命令添加即可。
-    (cd "${DOWNLOAD_DIR}/DECODE_Output" && zip -j "${DOWNLOAD_DIR}/${GAME_SERVER}.apk" "classes4.dex" 2>/dev/null) || \
-    zip -j "${DOWNLOAD_DIR}/${GAME_SERVER}.apk" "${ORIGINAL_DEX4}" -x "*.dex" 2>/dev/null
-
-    # 更简洁的方法：直接用 zip 命令将 classes4.dex 添加到 APK 根目录
-    # 先创建一个临时目录，只包含 classes4.dex，然后打包进去
-    local TEMP_DEX_DIR="${DOWNLOAD_DIR}/temp_dex_inject"
-    mkdir -p "${TEMP_DEX_DIR}"
-    cp "${ORIGINAL_DEX4}" "${TEMP_DEX_DIR}/classes4.dex"
-    (cd "${TEMP_DEX_DIR}" && zip -u "${DOWNLOAD_DIR}/${GAME_SERVER}.apk" "classes4.dex") || {
-        echo "警告: 注入 classes4.dex 时可能出现问题，请检查最终 APK。"
-    }
-    echo "原始 classes4.dex 注入完成。"
 }
 
 # 优化并签名APK
@@ -584,35 +535,20 @@ main() {
     PRINT_LOGO
     CHECK_PARAM
     
-    # 在 APK 模式下，在删除原始 APK 之前，先把原始 classes4.dex 提取出来备份
-    # 这是一个需要在流程中插入的步骤
     if [ "${BUILD_TYPE}" = "APK" ]; then
-        # 先下载 APK
         DOWNLOAD_APKTOOL
         DOWNLOAD_MOD_MENU
         DOWNLOAD_APK
         VERIFY_APK
-
-        # 在 DECODE_APK 之后，DELETE_ORGINAL_APK 之前，提取 classes4.dex
         DECODE_APK
-        # --- 新增：提取原始 classes4.dex 并备份 ---
-        local SRC_APK="${DOWNLOAD_DIR}/${GAME_SERVER}.apk"
-        if [ -f "${SRC_APK}" ]; then
-            echo "正在从原始 APK 中提取 classes4.dex 备份..."
-            unzip -j -o "${SRC_APK}" "classes4.dex" -d "${DOWNLOAD_DIR}/" 2>/dev/null && mv "${DOWNLOAD_DIR}/classes4.dex" "${DOWNLOAD_DIR}/classes4.dex.orig" || echo "未找到 classes4.dex，可能原 APK 无此 dex。"
-        fi
-        # --- 提取结束 ---
         DELETE_ORGINAL_APK
         PATCH_APK
         INJECT_MT_PROVIDER
         BUILD_APK
-        # 在 BUILD_APK 之后，注入原始 classes4.dex
-        INJECT_ORIGINAL_DEX4
         OPTIMIZE_AND_SIGN_APK
         GET_GAME_VERSION
         RENAME_APK
     else
-        # XAPK 构建流程 (同样需要处理 classes4.dex 的问题，但为了简化，此处略去，用户当前是 APK 模式)
         SET_BUNDLE_ID
         DOWNLOAD_APKEEP
         DOWNLOAD_APKTOOL
